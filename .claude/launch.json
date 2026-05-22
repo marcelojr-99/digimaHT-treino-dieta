@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "treino-dieta",
+      "runtimeExecutable": "C:\\Windows\\System32\\cmd.exe",
+      "runtimeArgs": ["/c", "C:\\Program Files\\nodejs\\node.exe C:\\projetos\\simples\\treino-dieta\\server.js"],
+      "port": 3334
+    }
+  ]
+}

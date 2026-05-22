@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#00E676">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Treino &amp; Dieta">
+  <meta name="description" content="App de treino e dieta offline — DiGIMA Soluções Digitais Inteligentes">
+  <title>Treino &amp; Dieta — DiGIMA</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css?v=4">
+</head>
+<body>
+
+<!-- ── Header ── -->
+<header id="app-header">
+  <div class="header-top">
+    <div class="brand">
+      <h1>Treino &amp; Dieta</h1>
+      <p>DiGIMA — Soluções Digitais Inteligentes</p>
+    </div>
+    <div class="header-actions">
+      <select id="lang-select" onchange="changeLang(this.value)" title="Idioma / Language">
+        <option value="pt-br">PT-BR</option>
+        <option value="pt-pt">PT-PT</option>
+        <option value="en">EN</option>
+      </select>
+      <select id="currency-select" onchange="changeCurrency(this.value)" title="Moeda">
+        <option value="BRL">R$</option>
+        <option value="EUR">€</option>
+        <option value="USD">$</option>
+      </select>
+    </div>
+  </div>
+  <nav id="tab-bar" role="tablist" aria-label="Navegação principal"></nav>
+</header>
+
+<!-- ── Main ── -->
+<main id="main-content" role="main">
+  <!-- Install banner -->
+  <div id="install-banner" class="hidden" style="margin-top:4px">
+    <div>
+      <strong>📱 Instalar App</strong>
+      <p>Adicione à tela inicial para usar offline!</p>
+    </div>
+    <button class="btn btn-primary btn-sm" onclick="triggerInstall()">Instalar</button>
+  </div>
+  <!-- Tab panels inserted by JS -->
+</main>
+
+<!-- ── Footer ── -->
+<footer id="app-footer">
+  <span id="footer-text"></span>
+</footer>
+
+<!-- Scripts -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script>
+  // Força remoção de SWs antigos e limpa caches velhos ao carregar
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(regs => {
+      regs.forEach(r => r.update());
+    });
+    caches.keys().then(keys => {
+      keys.filter(k => k !== 'treino-dieta-v4').forEach(k => caches.delete(k));
+    });
+  }
+</script>
+<script src="i18n.js?v=4"></script>
+<script src="app.js?v=4"></script>
+
+<script>
+  // Restore lang/currency selects
+  document.getElementById('lang-select').value = localStorage.getItem('td_lang') || 'pt-br';
+  document.getElementById('currency-select').value = localStorage.getItem('td_currency') || 'BRL';
+</script>
+</body>
+</html>
