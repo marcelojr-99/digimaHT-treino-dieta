@@ -265,6 +265,157 @@ function renderWorkouts() {
 }
 
 // ─────────────────────────────────────────
+// Helpers gerais (escape, URLs, locale, nomes de exercício)
+// ─────────────────────────────────────────
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+}
+// Aceita só http/https. "youtube.com/..." sem esquema vira "https://youtube.com/..."
+function safeUrl(u) {
+  let s = String(u || '').trim();
+  if (!s) return '';
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s.replace(/^\/+/, '');
+  try {
+    const p = new URL(s);
+    return (p.protocol === 'http:' || p.protocol === 'https:') &&
+      (p.hostname.includes('.') || p.hostname === 'localhost') ? p.href : '';
+  } catch { return ''; }
+}
+function appLocale() { return ({ 'pt-br':'pt-BR', 'pt-pt':'pt-PT', en:'en-US' })[window.APP_LANG] || 'pt-BR'; }
+// Agrupa nomes ignorando maiúsculas e espaços extras
+function normExName(n) { return String(n || '').trim().replace(/\s+/g, ' ').toLowerCase(); }
+function cleanExName(n) { return String(n || '').trim().replace(/\s+/g, ' '); }
+function fmtNum(n) { return Number(n || 0).toLocaleString(appLocale(), { maximumFractionDigits: 1 }); }
+function tf(key, vars) { return String(t(key)).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? ''); }
+
+// ─────────────────────────────────────────
+// IndexedDB — GIFs enviados do aparelho
+// ─────────────────────────────────────────
+const GIF_MAX_BYTES = 2 * 1024 * 1024; // 2MB
+const MediaDB = {
+  _db: null,
+  open() {
+    if (!this._db) {
+      this._db = new Promise((res, rej) => {
+        if (!('indexedDB' in window)) return rej(new Error('IndexedDB indisponível'));
+        const r = indexedDB.open('treino-dieta-media', 1);
+        r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('gifs')) r.result.createObjectStore('gifs'); };
+        r.onsuccess = () => res(r.result);
+        r.onerror   = () => rej(r.error);
+      });
+      this._db.catch(() => { this._db = null; });
+    }
+    return this._db;
+  },
+  async _req(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const tx  = db.transaction('gifs', mode);
+      const req = fn(tx.objectStore('gifs'));
+      tx.oncomplete = () => res(req.result);
+      tx.onerror    = () => rej(tx.error);
+      tx.onabort    = () => rej(tx.error);
+    });
+  },
+  put(id, blob) { return this._req('readwrite', s => s.put(blob, id)); },
+  get(id)       { return this._req('readonly',  s => s.get(id)); },
+  del(id)       { return this._req('readwrite', s => s.delete(id)); },
+  keys()        { return this._req('readonly',  s => s.getAllKeys()); },
+};
+
+const GIF_OBJ_URLS = {};
+async function gifObjectUrl(id) {
+  if (!id) return '';
+  if (GIF_OBJ_URLS[id]) return GIF_OBJ_URLS[id];
+  const blob = await MediaDB.get(id).catch(() => null);
+  if (!blob) return '';
+  return (GIF_OBJ_URLS[id] = URL.createObjectURL(blob));
+}
+
+// Preenche <img data-gif-id> com o blob guardado no IndexedDB
+function hydrateGifs(root = document) {
+  root.querySelectorAll('img[data-gif-id]:not([src])').forEach(async img => {
+    const url = await gifObjectUrl(img.dataset.gifId);
+    if (url) img.src = url;
+    else img.closest('.gif-box')?.replaceWith(Object.assign(document.createElement('div'),
+      { className: 'gif-notice', textContent: t('gifMissing') }));
+  });
+}
+
+// Remove do IndexedDB GIFs que nenhum plano (nem o formulário aberto) usa mais
+async function mediaGC() {
+  const tpls = DB.get('wt_templates');
+  if (!Array.isArray(tpls)) return;
+  const used = new Set();
+  tpls.forEach(tp => (tp.exercises || []).forEach(ex => ex.gifId && used.add(ex.gifId)));
+  document.querySelectorAll('.wk-ex-row[data-gif-id]').forEach(r => r.dataset.gifId && used.add(r.dataset.gifId));
+  try {
+    const keys = await MediaDB.keys();
+    for (const k of keys) {
+      if (used.has(k)) continue;
+      await MediaDB.del(k);
+      if (GIF_OBJ_URLS[k]) { URL.revokeObjectURL(GIF_OBJ_URLS[k]); delete GIF_OBJ_URLS[k]; }
+    }
+  } catch (e) { console.warn('mediaGC', e); }
+}
+
+// ─────────────────────────────────────────
+// Mídia do exercício (vídeo + GIF) — visualização
+// ─────────────────────────────────────────
+function exVideoBtn(ex) {
+  const v = safeUrl(ex?.videoUrl);
+  return v ? `<a class="btn btn-secondary btn-sm btn-video" href="${esc(v)}" target="_blank"
+      rel="noopener noreferrer">${t('watchExec')}</a>` : '';
+}
+
+function gifUrlSlotInner(url) {
+  if (!navigator.onLine) return `<div class="gif-notice">${t('gifOffline')}</div>`;
+  return `<div class="gif-box"><img src="${esc(url)}" alt="GIF" loading="lazy"
+    referrerpolicy="no-referrer" onerror="gifLoadError(this)"></div>`;
+}
+
+function exGifHtml(ex) {
+  if (ex?.gifId) return `<div class="gif-box"><img data-gif-id="${esc(ex.gifId)}" alt="GIF ${esc(ex.name)}"></div>`;
+  const u = safeUrl(ex?.gifUrl);
+  if (u) return `<div class="gif-slot" data-gif-url="${esc(u)}">${gifUrlSlotInner(u)}</div>`;
+  return '';
+}
+
+function exMediaHtml(ex) {
+  const v = exVideoBtn(ex), g = exGifHtml(ex);
+  return (v || g) ? `<div class="ex-media">${v}${g}</div>` : '';
+}
+
+function gifLoadError(img) {
+  const slot = img.closest('.gif-slot, .gif-box');
+  if (!slot) return;
+  const box = document.createElement('div');
+  box.className = 'gif-notice';
+  box.textContent = navigator.onLine ? t('gifError') : t('gifOffline');
+  if (slot.classList.contains('gif-slot')) { slot.innerHTML = ''; slot.appendChild(box); }
+  else slot.replaceWith(box);
+}
+
+// Atualiza só as prévias de GIF por URL quando a conexão muda (não perde formulários)
+function refreshUrlGifs() {
+  document.querySelectorAll('.gif-slot[data-gif-url]').forEach(el => {
+    el.innerHTML = gifUrlSlotInner(el.dataset.gifUrl);
+  });
+}
+window.addEventListener('online',  refreshUrlGifs);
+window.addEventListener('offline', refreshUrlGifs);
+
+function exTargetsTxt(ex) {
+  const parts = [];
+  if (ex.sets && ex.reps) parts.push(`${esc(ex.sets)}×${esc(ex.reps)}`);
+  else if (ex.sets) parts.push(`${esc(ex.sets)} ${t('sets').toLowerCase()}`);
+  else if (ex.reps) parts.push(`${esc(ex.reps)} ${t('reps').toLowerCase()}`);
+  if (ex.load) parts.push(`${fmtNum(ex.load)} kg`);
+  return parts.join(' · ');
+}
+
+// ─────────────────────────────────────────
 // Sub-aba: PLANOS
 // ─────────────────────────────────────────
 function renderWkPlanos() {
@@ -279,10 +430,10 @@ function renderWkPlanos() {
       <div class="form-group mb-8">
         <label>Nome do Treino</label>
         <input id="tpl-name" type="text" placeholder="Ex: Treino A · Peito &amp; Tríceps"
-          value="${editTpl?.name || ''}">
+          value="${esc(editTpl?.name || '')}">
       </div>
       <div id="tpl-ex-list">
-        ${(editTpl?.exercises || []).map((ex, i) => wkExRowHtml(ex.name, ex.muscleGroup, groups, i)).join('')}
+        ${(editTpl?.exercises || []).map(ex => wkExRowHtml(ex, groups)).join('')}
       </div>
       <button class="btn btn-secondary btn-sm mt-8" onclick="wkAddExRow()">+ Exercício</button>
       <div class="flex gap-8 mt-12">
@@ -295,44 +446,95 @@ function renderWkPlanos() {
       <div class="card-title">🏋️ Meus Planos (${templates.length})</div>
       ${templates.length ? templates.map(tpl => `
         <div style="border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:10px">
-          <div class="flex-between mb-8">
-            <span style="font-weight:800;font-size:.95rem;color:var(--text)">${tpl.name}</span>
-            <div class="flex gap-8">
-              <button class="btn btn-secondary btn-sm" onclick="wkEditPlan('${tpl.id}')">✏️</button>
-              <button class="btn btn-danger btn-sm" onclick="wkDeletePlan('${tpl.id}')">✕</button>
+          <div class="flex-between mb-8 gap-8">
+            <span style="font-weight:800;font-size:.95rem;color:var(--text);min-width:0;overflow-wrap:anywhere">${esc(tpl.name)}</span>
+            <div class="flex gap-8" style="flex-shrink:0">
+              <button class="btn btn-secondary btn-sm" onclick="wkExportPlanPdf('${esc(tpl.id)}')"
+                title="${esc(t('exportPdf'))}" aria-label="${esc(t('exportPdf'))}">📄 PDF</button>
+              <button class="btn btn-secondary btn-sm" onclick="wkEditPlan('${esc(tpl.id)}')">✏️</button>
+              <button class="btn btn-danger btn-sm" onclick="wkDeletePlan('${esc(tpl.id)}')">✕</button>
             </div>
           </div>
           ${tpl.exercises?.length ? `
-            <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:12px">
-              ${tpl.exercises.map(ex => `
-                <div class="flex-between">
-                  <span class="text-sm">${ex.name}</span>
-                  <span class="badge badge-green">${ex.muscleGroup}</span>
-                </div>`).join('')}
+            <div class="wk-plan-ex-list">
+              ${tpl.exercises.map(ex => {
+                const tg = exTargetsTxt(ex);
+                return `
+                <div class="wk-plan-ex">
+                  <div class="flex-between gap-8">
+                    <div style="min-width:0">
+                      <div class="text-sm" style="font-weight:600;overflow-wrap:anywhere">${esc(ex.name)}</div>
+                      ${tg ? `<div class="text-dim text-xs">${tg}</div>` : ''}
+                    </div>
+                    <span class="badge badge-green" style="flex-shrink:0">${esc(ex.muscleGroup)}</span>
+                  </div>
+                  ${exMediaHtml(ex)}
+                </div>`;
+              }).join('')}
             </div>` : `<p class="text-dim text-sm mb-8">Sem exercícios</p>`}
-          <button class="btn btn-primary btn-sm btn-full" onclick="wkStartSession('${tpl.id}')">
+          <button class="btn btn-primary btn-sm btn-full" onclick="wkStartSession('${esc(tpl.id)}')">
             ▶️ Registrar Sessão
           </button>
         </div>`).join('') : noData()}
     </div>
   `;
+  hydrateGifs(document.getElementById('wk-content'));
 }
 
-function wkExRowHtml(name, muscleGroup, groups, idx) {
-  const opts = (groups || t('muscleGroups')).map(g =>
-    `<option${g === muscleGroup ? ' selected' : ''}>${g}</option>`).join('');
+function wkGifPreviewHtml(gifId) {
+  if (!gifId) return '';
   return `
-    <div class="wk-ex-row" style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
-      <input class="ex-name" type="text" value="${name}" placeholder="Exercício"
-        style="flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:8px;
-               color:var(--text);padding:8px 10px;font-size:.85rem">
-      <select class="ex-group"
-        style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;
-               color:var(--text);padding:8px;font-size:.8rem;max-width:130px">
-        ${opts}
-      </select>
-      <button class="btn btn-danger btn-sm" style="padding:8px 10px;flex-shrink:0"
-        onclick="this.closest('.wk-ex-row').remove()">✕</button>
+    <div class="gif-box"><img data-gif-id="${esc(gifId)}" alt="GIF"></div>
+    <div class="flex-between gap-8 mt-8">
+      <span class="text-xs text-green">✓ ${t('gifSaved')}</span>
+      <button type="button" class="btn btn-danger btn-sm" onclick="wkGifRemove(this)">${t('gifRemove')}</button>
+    </div>`;
+}
+
+function wkExRowHtml(ex, groups) {
+  ex = ex || {};
+  const opts = (groups || t('muscleGroups')).map(g =>
+    `<option${g === ex.muscleGroup ? ' selected' : ''}>${esc(g)}</option>`).join('');
+  const hasMedia = ex.videoUrl || ex.gifUrl || ex.gifId;
+  return `
+    <div class="wk-ex-row" data-gif-id="${esc(ex.gifId || '')}">
+      <div class="wk-ex-main">
+        <input class="ex-name wk-in" type="text" value="${esc(ex.name || '')}" placeholder="${esc(t('exercise'))}" style="flex:1;min-width:0">
+        <select class="ex-group wk-in" style="max-width:130px">${opts}</select>
+        <button type="button" class="btn btn-danger btn-sm" style="padding:8px 10px;flex-shrink:0"
+          onclick="this.closest('.wk-ex-row').remove()">✕</button>
+      </div>
+      <div class="wk-ex-targets wk-ex-targets-lbl">
+        <span>${esc(t('sets'))}</span><span>${esc(t('reps'))}</span><span>${esc(t('load'))}</span>
+      </div>
+      <div class="wk-ex-targets" style="margin-top:2px">
+        <input class="ex-sets wk-in" type="number" min="0" inputmode="numeric" value="${esc(ex.sets || '')}"
+          placeholder="${esc(t('sets'))}" aria-label="${esc(t('sets'))}">
+        <input class="ex-reps wk-in" type="text" inputmode="numeric" value="${esc(ex.reps || '')}"
+          placeholder="${esc(t('reps'))}" aria-label="${esc(t('reps'))}">
+        <input class="ex-load wk-in" type="number" min="0" step="0.5" inputmode="decimal" value="${esc(ex.load || '')}"
+          placeholder="${esc(t('load'))}" aria-label="${esc(t('load'))}">
+      </div>
+      <details class="wk-ex-media"${hasMedia ? ' open' : ''}>
+        <summary>${t('mediaSection')}</summary>
+        <div class="form-group mt-8">
+          <label>${t('videoLink')}</label>
+          <input class="ex-video" type="url" inputmode="url" value="${esc(ex.videoUrl || '')}"
+            placeholder="https://youtube.com/watch?v=…">
+        </div>
+        <div class="form-group mt-8">
+          <label>${t('gifLabel')}</label>
+          <input class="ex-gif-url" type="url" inputmode="url" value="${esc(ex.gifUrl || '')}"
+            placeholder="${esc(t('gifUrlPh'))}">
+          <div class="gif-upload-row">
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer">${t('gifUpload')}
+              <input type="file" accept="image/gif,.gif" hidden onchange="wkGifFileChosen(this)">
+            </label>
+            <span class="text-dim text-xs">${t('gifLimit')}</span>
+          </div>
+          <div class="ex-gif-preview">${wkGifPreviewHtml(ex.gifId)}</div>
+        </div>
+      </details>
     </div>`;
 }
 
@@ -340,32 +542,82 @@ function wkAddExRow() {
   const cats   = getCustomCats();
   const groups = [...t('muscleGroups'), ...cats.exercise];
   const wrap   = document.createElement('div');
-  wrap.innerHTML = wkExRowHtml('', groups[0], groups, Date.now());
-  document.getElementById('tpl-ex-list').appendChild(wrap.firstElementChild);
-  wrap.querySelector('.ex-name')?.focus();
+  wrap.innerHTML = wkExRowHtml({ muscleGroup: groups[0] }, groups);
+  const row = wrap.firstElementChild;
+  document.getElementById('tpl-ex-list').appendChild(row);
+  row.querySelector('.ex-name')?.focus();
+}
+
+async function wkGifFileChosen(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const row = input.closest('.wk-ex-row');
+  if (file.size > GIF_MAX_BYTES) { alert(t('gifTooBig')); return; }
+  try {
+    const buf = await file.arrayBuffer();
+    const sig = String.fromCharCode(...new Uint8Array(buf.slice(0, 4)));
+    if (sig !== 'GIF8') { alert(t('gifInvalid')); return; }
+    const id = 'gif_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    await MediaDB.put(id, new Blob([buf], { type: 'image/gif' }));
+    row.dataset.gifId = id;
+    const prev = row.querySelector('.ex-gif-preview');
+    prev.innerHTML = wkGifPreviewHtml(id);
+    hydrateGifs(prev);
+  } catch (e) {
+    console.warn(e);
+    alert(t('gifStoreError'));
+  }
+}
+
+function wkGifRemove(btn) {
+  const row = btn.closest('.wk-ex-row');
+  row.dataset.gifId = '';
+  row.querySelector('.ex-gif-preview').innerHTML = '';
 }
 
 function wkSavePlan() {
   const name = document.getElementById('tpl-name').value.trim();
   if (!name) { alert('Dê um nome ao treino!'); return; }
-  const exercises = [...document.querySelectorAll('#tpl-ex-list .wk-ex-row')]
-    .map(row => ({
-      name:        row.querySelector('.ex-name').value.trim(),
-      muscleGroup: row.querySelector('.ex-group').value,
-    }))
-    .filter(e => e.name);
+  const rows = [...document.querySelectorAll('#tpl-ex-list .wk-ex-row')];
+  const exercises = [];
+  for (const row of rows) {
+    const exName = row.querySelector('.ex-name').value.trim();
+    if (!exName) continue;
+    const ex = { name: exName, muscleGroup: row.querySelector('.ex-group').value };
+    const sets = row.querySelector('.ex-sets').value.trim();
+    const reps = row.querySelector('.ex-reps').value.trim();
+    const load = row.querySelector('.ex-load').value.trim();
+    if (sets) ex.sets = parseInt(sets, 10) || '';
+    if (reps) ex.reps = reps;
+    if (load) ex.load = parseFloat(load) || '';
+    const vRaw = row.querySelector('.ex-video').value.trim();
+    const gRaw = row.querySelector('.ex-gif-url').value.trim();
+    const v = safeUrl(vRaw), g = safeUrl(gRaw);
+    if ((vRaw && !v) || (gRaw && !g)) {
+      alert(`${t('invalidUrl')}\n\n${exName}`);
+      row.querySelector('details').open = true;
+      row.querySelector(vRaw && !v ? '.ex-video' : '.ex-gif-url').focus();
+      return;
+    }
+    if (v) ex.videoUrl = v;
+    if (g) ex.gifUrl = g;
+    if (row.dataset.gifId) ex.gifId = row.dataset.gifId;
+    Object.keys(ex).forEach(k => ex[k] === '' && delete ex[k]);
+    exercises.push(ex);
+  }
 
+  const tpls = getWorkoutTemplates();
   if (wkEditId) {
-    const tpls = getWorkoutTemplates();
-    const idx  = tpls.findIndex(tp => tp.id === wkEditId);
-    if (idx >= 0) { tpls[idx] = { ...tpls[idx], name, exercises }; DB.set('wt_templates', tpls); }
+    const idx = tpls.findIndex(tp => tp.id === wkEditId);
+    if (idx >= 0) tpls[idx] = { ...tpls[idx], name, exercises };
     wkEditId = null;
   } else {
-    const tpls = getWorkoutTemplates();
     tpls.push({ id: 'tpl_' + Date.now(), name, exercises });
-    DB.set('wt_templates', tpls);
   }
+  DB.set('wt_templates', tpls);
   renderWorkouts();
+  mediaGC();
 }
 
 function wkEditPlan(id)   { wkEditId = id; wkView = 'planos'; renderWorkouts(); }
@@ -375,20 +627,29 @@ function wkDeletePlan(id) {
   DB.set('wt_templates', getWorkoutTemplates().filter(tp => tp.id !== id));
   if (wkEditId === id) wkEditId = null;
   renderWorkouts();
+  mediaGC();
+}
+
+// Cria o rascunho de sessão a partir do plano (séries-alvo viram linhas com placeholder)
+function wkMakeDraft(tpl, date) {
+  return {
+    templateId: tpl.id, templateName: tpl.name, date,
+    exercises: (tpl.exercises || []).map(ex => {
+      const n = Math.min(Math.max(parseInt(ex.sets, 10) || 1, 1), 20);
+      return {
+        name: ex.name, muscleGroup: ex.muscleGroup,
+        targetReps: ex.reps || '', targetLoad: ex.load || '',
+        videoUrl: ex.videoUrl || '', gifUrl: ex.gifUrl || '', gifId: ex.gifId || '',
+        sets: Array.from({ length: n }, () => ({ reps: '', load: '' })),
+      };
+    }),
+  };
 }
 
 function wkStartSession(templateId) {
   const tpl = getWorkoutTemplates().find(tp => tp.id === templateId);
   if (!tpl) return;
-  wkDraft = {
-    templateId,
-    templateName: tpl.name,
-    date: todayKey(),
-    exercises: tpl.exercises.map(ex => ({
-      name: ex.name, muscleGroup: ex.muscleGroup,
-      sets: [{ reps: '', load: '' }],
-    })),
-  };
+  wkDraft = wkMakeDraft(tpl, todayKey());
   wkView = 'registrar';
   renderWorkouts();
 }
@@ -412,7 +673,7 @@ function renderWkRegistrar() {
           <div class="form-group mb-8">
             <label>Plano de Treino</label>
             <select id="reg-tpl">
-              ${tpls.map(tp => `<option value="${tp.id}">${tp.name}</option>`).join('')}
+              ${tpls.map(tp => `<option value="${esc(tp.id)}">${esc(tp.name)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group mb-12">
@@ -431,7 +692,7 @@ function renderWkRegistrar() {
     <div class="card" style="border-color:var(--green-dim)">
       <div class="flex-between">
         <div>
-          <div style="font-size:1.05rem;font-weight:800;color:var(--green)">${wkDraft.templateName}</div>
+          <div style="font-size:1.05rem;font-weight:800;color:var(--green)">${esc(wkDraft.templateName)}</div>
           <div class="text-dim text-xs">${wkDraft.date}</div>
         </div>
         <button class="btn btn-secondary btn-sm" onclick="wkDraft=null;renderWorkouts()">✕ Cancelar</button>
@@ -442,20 +703,21 @@ function renderWkRegistrar() {
       <div class="card" id="wk-ex-${ei}">
         <div class="flex-between mb-10">
           <div>
-            <div style="font-weight:700;font-size:.95rem">${ex.name}</div>
-            <span class="badge badge-green" style="margin-top:4px">${ex.muscleGroup}</span>
+            <div style="font-weight:700;font-size:.95rem">${esc(ex.name)}</div>
+            <span class="badge badge-green" style="margin-top:4px">${esc(ex.muscleGroup)}</span>
           </div>
           <button class="btn btn-primary btn-sm" onclick="wkAddSet(${ei})">+ Série</button>
         </div>
+        ${exMediaHtml(ex)}
         <div class="set-header">
           <span>#</span><span>Reps</span><span>Carga (kg)</span><span></span>
         </div>
         ${ex.sets.map((set, si) => `
           <div class="set-grid">
             <div class="set-num">${si + 1}</div>
-            <input class="set-input" type="number" min="1" value="${set.reps}" placeholder="—"
+            <input class="set-input" type="number" min="1" value="${esc(set.reps)}" placeholder="${esc(ex.targetReps || '—')}"
               onchange="wkDraft.exercises[${ei}].sets[${si}].reps=this.value">
-            <input class="set-input load" type="number" min="0" step="0.5" value="${set.load}" placeholder="—"
+            <input class="set-input load" type="number" min="0" step="0.5" value="${esc(set.load)}" placeholder="${esc(ex.targetLoad || '—')}"
               onchange="wkDraft.exercises[${ei}].sets[${si}].load=this.value">
             <button class="btn btn-danger btn-sm" style="padding:6px 9px"
               onclick="wkRemoveSet(${ei},${si})">✕</button>
@@ -468,6 +730,7 @@ function renderWkRegistrar() {
       💾 Salvar Sessão · ${totalSets} série${totalSets !== 1 ? 's' : ''}
     </button>
   `;
+  hydrateGifs(document.getElementById('wk-content'));
 }
 
 function wkInitDraft() {
@@ -475,13 +738,7 @@ function wkInitDraft() {
   const date  = document.getElementById('reg-date').value || todayKey();
   const tpl   = getWorkoutTemplates().find(tp => tp.id === tplId);
   if (!tpl) return;
-  wkDraft = {
-    templateId: tplId, templateName: tpl.name, date,
-    exercises: tpl.exercises.map(ex => ({
-      name: ex.name, muscleGroup: ex.muscleGroup,
-      sets: [{ reps: '', load: '' }],
-    })),
-  };
+  wkDraft = wkMakeDraft(tpl, date);
   renderWorkouts();
 }
 
@@ -553,19 +810,23 @@ function renderWkHistorico() {
           const muscles   = [...new Set(s.exercises?.map(e => e.muscleGroup) || [])];
           return `
           <div class="card" style="margin-bottom:8px">
-            <div class="flex-between mb-8">
-              <div>
-                <div style="font-weight:800;color:var(--green)">${s.templateName}</div>
+            <div class="flex-between mb-8 gap-8">
+              <div style="min-width:0">
+                <div style="font-weight:800;color:var(--green);overflow-wrap:anywhere">${esc(s.templateName)}</div>
                 <div class="text-dim text-xs">${s.exercises?.length||0} exercícios · ${totalSets} séries</div>
               </div>
-              <button class="btn btn-danger btn-sm" onclick="wkDeleteSession('${s.id}')">✕</button>
+              <div class="flex gap-8" style="flex-shrink:0">
+                <button class="btn btn-secondary btn-sm" onclick="wkExportSessionPdf('${esc(s.id)}')"
+                  title="${esc(t('exportPdf'))}" aria-label="${esc(t('exportPdf'))}">📄 PDF</button>
+                <button class="btn btn-danger btn-sm" onclick="wkDeleteSession('${esc(s.id)}')">✕</button>
+              </div>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px">
-              ${muscles.map(g => `<span class="badge badge-green">${g}</span>`).join('')}
+              ${muscles.map(g => `<span class="badge badge-green">${esc(g)}</span>`).join('')}
             </div>
             ${(s.exercises||[]).map(ex => `
               <div style="margin-bottom:10px">
-                <div style="font-weight:600;font-size:.85rem;margin-bottom:6px">${ex.name}</div>
+                <div style="font-weight:600;font-size:.85rem;margin-bottom:6px">${esc(ex.name)}</div>
                 <div style="display:flex;flex-wrap:wrap;gap:5px">
                   ${(ex.sets||[]).map((set, si) => `
                     <span style="background:var(--bg3);border:1px solid var(--border);
@@ -590,120 +851,388 @@ function wkDeleteSession(id) {
 
 // ─────────────────────────────────────────
 // Sub-aba: EVOLUÇÃO DE CARGA
+// Agrupa por nome (ignora maiúsculas/espaços extras), inclui sessões e
+// registros antigos de treino individual.
 // ─────────────────────────────────────────
+function wkEvoGroups() {
+  const groups = {};
+  const add = (rawName, date, maxLoad, volume) => {
+    const key = normExName(rawName);
+    if (!key || !date) return;
+    const g = groups[key] || (groups[key] = { key, name: cleanExName(rawName), nameDate: '', byDate: {} });
+    if (date >= g.nameDate) { g.name = cleanExName(rawName); g.nameDate = date; }
+    const e = g.byDate[date] || (g.byDate[date] = { date, maxLoad: 0, volume: 0 });
+    e.maxLoad = Math.max(e.maxLoad, maxLoad);
+    e.volume += volume;
+  };
+  getWorkoutSessions().forEach(s => (s.exercises || []).forEach(ex => {
+    if (!ex.sets?.length) return;
+    const loads = ex.sets.map(st => parseFloat(st.load) || 0);
+    const vol   = ex.sets.reduce((a, st) => a + (parseFloat(st.reps) || 0) * (parseFloat(st.load) || 0), 0);
+    add(ex.name, s.date, Math.max(...loads), vol);
+  }));
+  getWorkouts().forEach(w => {   // backward compat
+    if (!w?.exercise) return;
+    const load = parseFloat(w.load) || 0;
+    add(w.exercise, String(w.date || '').slice(0, 10), load,
+        (parseFloat(w.sets) || 0) * (parseFloat(w.reps) || 0) * load);
+  });
+  // Rótulo: prefere a grafia usada nos planos; senão, a do registro mais recente
+  const tplNames = {};
+  getWorkoutTemplates().forEach(tp => (tp.exercises || []).forEach(ex => {
+    const k = normExName(ex.name);
+    if (k && !tplNames[k]) tplNames[k] = cleanExName(ex.name);
+  }));
+  return Object.values(groups)
+    .map(g => ({ key: g.key, name: tplNames[g.key] || g.name,
+                 points: Object.values(g.byDate).sort((a, b) => a.date.localeCompare(b.date)) }))
+    .sort((a, b) => a.name.localeCompare(b.name, appLocale()));
+}
+
+function evoSinceLabel(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(appLocale(), sameYear ? { month: 'long' } : { month: 'long', year: 'numeric' });
+}
+
+function wkEvoSummary(pts) {
+  const first = pts[0], last = pts[pts.length - 1];
+  let pr = pts[0];
+  pts.forEach(p => { if (p.maxLoad > pr.maxLoad) pr = p; });
+  const diff = Math.round((last.maxLoad - first.maxLoad) * 10) / 10;
+  return { first, last, pr, diff };
+}
+
 function renderWkEvolucao() {
-  const sessions = getWorkoutSessions();
-  const names    = [...new Set(sessions.flatMap(s => s.exercises?.map(e => e.name) || []))].sort();
-  if (!wkEvoName && names.length) wkEvoName = names[0];
+  const groups = wkEvoGroups();
+  if (!groups.some(g => g.key === wkEvoName)) wkEvoName = groups[0]?.key || '';
+  const g = groups.find(x => x.key === wkEvoName);
+
+  let statsHtml = '';
+  if (g) {
+    const { first, last, pr, diff } = wkEvoSummary(g.points);
+    const multi = g.points.length > 1;
+    const sign  = diff > 0 ? '+' : diff < 0 ? '−' : '±';
+    const cls   = diff > 0 ? 'up' : diff < 0 ? 'down' : '';
+    const diffTxt = `${sign}${fmtNum(Math.abs(diff))}kg`;
+    statsHtml = `
+      <div class="evo-headline ${cls}">
+        ${multi ? `${diff >= 0 ? '📈' : '📉'} ${esc(tf('evoSince', { diff: diffTxt, date: evoSinceLabel(first.date) }))}`
+                : `<span class="text-dim text-sm">${t('evoOneRecord')}</span>`}
+      </div>
+      <div class="evo-stats">
+        <div class="stat-card">
+          <div class="stat-value">${fmtNum(last.maxLoad)}<span style="font-size:.7rem">kg</span></div>
+          <div class="stat-label">${t('evoLast')}</div>
+          <div class="text-dim text-xs">${fmtDate(last.date)}</div>
+        </div>
+        <div class="stat-card evo-pr">
+          <div class="stat-value gold">🏆 ${fmtNum(pr.maxLoad)}<span style="font-size:.7rem">kg</span></div>
+          <div class="stat-label">${t('evoRecord')}</div>
+          <div class="text-dim text-xs">${fmtDate(pr.date)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value ${diff < 0 ? 'red' : ''}">${multi ? diffTxt : '—'}</div>
+          <div class="stat-label">${t('evoSinceFirst')}</div>
+          <div class="text-dim text-xs">${fmtDate(first.date)}</div>
+        </div>
+      </div>
+      <p class="text-dim text-xs mt-8" style="text-align:right">${g.points.length} ${t('evoRecords')}</p>`;
+  }
 
   document.getElementById('wk-content').innerHTML = `
     <div class="card">
-      <div class="card-title">📈 Evolução de Carga por Exercício</div>
-      ${!names.length ? `<p class="text-dim text-sm" style="text-align:center;padding:16px">${t('noData')}</p>` : `
+      <div class="card-title">📈 ${t('evoTitle')}</div>
+      ${!groups.length ? `<p class="text-dim text-sm" style="text-align:center;padding:16px">${t('noData')}</p>` : `
         <div class="form-group mb-12">
-          <label>Exercício</label>
+          <label>${t('exercise')}</label>
           <select onchange="wkEvoName=this.value;renderWkEvolucao()">
-            ${names.map(n => `<option${n===wkEvoName?' selected':''}>${n}</option>`).join('')}
+            ${groups.map(x => `<option value="${esc(x.key)}"${x.key === wkEvoName ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}
           </select>
         </div>
+        ${statsHtml}
         <div class="chart-wrap"><canvas id="chart-evo"></canvas></div>
       `}
     </div>
-    ${wkEvoName ? wkEvoStatsHtml(sessions, wkEvoName) : ''}
   `;
 
-  if (wkEvoName && names.length) wkBuildEvoChart(sessions, wkEvoName);
+  if (g) wkBuildEvoChart(g.points);
 }
 
-function wkEvoPoints(sessions, exName) {
-  return [...sessions]
-    .reverse()
-    .flatMap(s => {
-      const ex = s.exercises?.find(e => e.name === exName);
-      if (!ex?.sets?.length) return [];
-      const loads   = ex.sets.map(st => parseFloat(st.load) || 0);
-      const maxLoad = Math.max(...loads);
-      const volume  = ex.sets.reduce((a, st) =>
-        a + (parseFloat(st.reps)||0) * (parseFloat(st.load)||0), 0);
-      return [{ date: s.date, maxLoad, volume, sets: ex.sets.length }];
-    });
-}
-
-function wkEvoStatsHtml(sessions, exName) {
-  const pts = wkEvoPoints(sessions, exName);
-  if (!pts.length) return '';
-  const allMax  = Math.max(...pts.map(p => p.maxLoad));
-  const last    = pts[pts.length - 1];
-  const prev    = pts.length > 1 ? pts[pts.length - 2] : null;
-  const diff    = prev !== null ? (last.maxLoad - prev.maxLoad).toFixed(1) : null;
-  const diffPos = diff !== null && parseFloat(diff) >= 0;
-
-  return `
-    <div class="card">
-      <div class="card-title">📊 Estatísticas · ${exName}</div>
-      <div class="evo-stats">
-        <div class="stat-card">
-          <div class="stat-value">${last.maxLoad}<span style="font-size:.7rem">kg</span></div>
-          <div class="stat-label">Última Carga</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value gold">${allMax}<span style="font-size:.7rem">kg</span></div>
-          <div class="stat-label">Recorde</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value ${diffPos?'':'red'}">
-            ${diff !== null ? (diffPos?'+':'')+diff+'kg' : '—'}
-          </div>
-          <div class="stat-label">vs Anterior</div>
-        </div>
-      </div>
-    </div>`;
-}
-
-function wkBuildEvoChart(sessions, exName) {
+function wkBuildEvoChart(pts) {
   destroyChart('chart-evo');
-  const el  = document.getElementById('chart-evo');
-  if (!el) return;
-  const pts = wkEvoPoints(sessions, exName);
-  if (!pts.length) return;
+  const el = document.getElementById('chart-evo');
+  if (!el || !pts.length || typeof Chart === 'undefined') return;
+  const prIdx = pts.reduce((best, p, i) => p.maxLoad > pts[best].maxLoad ? i : best, 0);
+  const hasVolume = pts.some(p => p.volume > 0);
+
+  const datasets = [{
+    label: t('evoMaxLoad'),
+    data: pts.map(p => p.maxLoad),
+    borderColor: '#00E676', backgroundColor: 'rgba(0,230,118,0.12)',
+    borderWidth: 2.5, tension: 0.3, fill: true, yAxisID: 'y',
+    pointBackgroundColor: pts.map((_, i) => i === prIdx ? '#FFD700' : '#00E676'),
+    pointBorderColor:     pts.map((_, i) => i === prIdx ? '#FFD700' : '#00E676'),
+    pointRadius:          pts.map((_, i) => i === prIdx ? 8 : 4),
+    pointHoverRadius:     pts.map((_, i) => i === prIdx ? 10 : 6),
+  }];
+  if (hasVolume) datasets.push({
+    label: t('evoVolume'),
+    data: pts.map(p => p.volume),
+    borderColor: '#42a5f5', backgroundColor: 'transparent',
+    borderWidth: 1.5, pointBackgroundColor: '#42a5f5', pointRadius: 3,
+    tension: 0.3, borderDash: [5, 4], yAxisID: 'y1',
+  });
 
   CHARTS['chart-evo'] = new Chart(el, {
     type: 'line',
-    data: {
-      labels: pts.map(p => fmtDate(p.date)),
-      datasets: [
-        {
-          label: 'Carga Máx (kg)',
-          data: pts.map(p => p.maxLoad),
-          borderColor: '#00E676', backgroundColor: 'rgba(0,230,118,0.12)',
-          borderWidth: 2.5, pointBackgroundColor: '#00E676', pointRadius: 5,
-          tension: 0.3, fill: true, yAxisID: 'y',
-        },
-        {
-          label: 'Volume (reps×kg)',
-          data: pts.map(p => p.volume),
-          borderColor: '#FFD700', backgroundColor: 'transparent',
-          borderWidth: 1.5, pointBackgroundColor: '#FFD700', pointRadius: 3,
-          tension: 0.3, borderDash: [5, 4], yAxisID: 'y1',
-        },
-      ],
-    },
+    data: { labels: pts.map(p => fmtDate(p.date)), datasets },
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: {
         legend: { display: true, labels: { color: '#E8F0FE', font: { size: 10 } } },
-        tooltip: { backgroundColor:'#0D1321', borderColor:'#1E2D40', borderWidth:1,
-                   titleColor:'#00E676', bodyColor:'#E8F0FE' },
+        tooltip: {
+          backgroundColor:'#0D1321', borderColor:'#1E2D40', borderWidth:1,
+          titleColor:'#00E676', bodyColor:'#E8F0FE',
+          callbacks: {
+            label: ctx => `${ctx.dataset.label}: ${fmtNum(ctx.parsed.y)}`
+              + (ctx.datasetIndex === 0 && ctx.dataIndex === prIdx ? ` 🏆 ${t('evoRecord')}` : ''),
+          },
+        },
       },
       scales: {
         x:  { ticks:{ color:'#8899AA', font:{size:10} }, grid:{ color:'#1E2D40' } },
-        y:  { ticks:{ color:'#00E676', font:{size:10} }, grid:{ color:'#1E2D40' },
-               position:'left', title:{ display:true, text:'kg', color:'#00E676', font:{size:10} } },
-        y1: { ticks:{ color:'#FFD700', font:{size:10} }, grid:{ display:false },
-               position:'right', title:{ display:true, text:'vol', color:'#FFD700', font:{size:10} } },
+        y:  { ticks:{ color:'#00E676', font:{size:10} }, grid:{ color:'#1E2D40' }, beginAtZero: false,
+              position:'left', title:{ display:true, text:'kg', color:'#00E676', font:{size:10} } },
+        ...(hasVolume ? { y1: { ticks:{ color:'#42a5f5', font:{size:10} }, grid:{ display:false },
+              position:'right', title:{ display:true, text:'vol', color:'#42a5f5', font:{size:10} } } } : {}),
       },
     },
   });
+}
+
+// ─────────────────────────────────────────
+// Exportar treino em PDF (jsPDF local → funciona offline)
+// ─────────────────────────────────────────
+let _jsPDFPromise = null;
+function loadJsPDF() {
+  if (window.jspdf?.jsPDF) return Promise.resolve(window.jspdf.jsPDF);
+  if (!_jsPDFPromise) {
+    _jsPDFPromise = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/jspdf.umd.min.js?v=5';
+      s.onload  = () => window.jspdf?.jsPDF ? res(window.jspdf.jsPDF) : rej(new Error('jsPDF'));
+      s.onerror = () => rej(new Error('jsPDF load'));
+      document.head.appendChild(s);
+    });
+    _jsPDFPromise.catch(() => { _jsPDFPromise = null; });
+  }
+  return _jsPDFPromise;
+}
+
+// Última sessão registrada de um exercício (por nome normalizado)
+function wkLastSessionEx(name) {
+  const key = normExName(name);
+  for (const s of getWorkoutSessions()) {
+    const ex = (s.exercises || []).find(e => normExName(e.name) === key && e.sets?.length);
+    if (ex) return ex;
+  }
+  return null;
+}
+
+function wkFindExMedia(name, templateId) {
+  const key = normExName(name);
+  const tpls = getWorkoutTemplates();
+  const ordered = [...tpls.filter(tp => tp.id === templateId), ...tpls.filter(tp => tp.id !== templateId)];
+  for (const tp of ordered) {
+    const ex = (tp.exercises || []).find(e => normExName(e.name) === key && e.videoUrl);
+    if (ex) return ex.videoUrl;
+  }
+  return '';
+}
+
+function pdfSlug(s) {
+  return String(s || 'treino').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'treino';
+}
+
+function wkPdfRowsFromPlan(tpl) {
+  return (tpl.exercises || []).map(ex => {
+    const last = (!ex.sets || !ex.reps || !ex.load) ? wkLastSessionEx(ex.name) : null;
+    const lastReps  = last ? [...new Set(last.sets.map(s => s.reps).filter(Boolean))].join('/') : '';
+    const lastLoad  = last ? Math.max(...last.sets.map(s => parseFloat(s.load) || 0)) : 0;
+    return {
+      name:  ex.name,
+      group: ex.muscleGroup || '',
+      sets:  ex.sets ? String(ex.sets) : (last ? String(last.sets.length) : ''),
+      reps:  ex.reps ? String(ex.reps) : lastReps,
+      load:  ex.load ? `${fmtNum(ex.load)} kg` : (lastLoad ? `${fmtNum(lastLoad)} kg` : ''),
+      video: safeUrl(ex.videoUrl),
+    };
+  });
+}
+
+function wkPdfRowsFromSession(s) {
+  return (s.exercises || []).map(ex => {
+    const loads = (ex.sets || []).map(st => parseFloat(st.load) || 0);
+    return {
+      name:  ex.name,
+      group: ex.muscleGroup || '',
+      sets:  String(ex.sets?.length || ''),
+      reps:  (ex.sets || []).map(st => st.reps || 0).join(' / '),
+      load:  loads.some(Boolean) ? loads.map(fmtNum).join(' / ') + ' kg' : '',
+      video: safeUrl(wkFindExMedia(ex.name, s.templateId)),
+    };
+  });
+}
+
+// Desenha o PDF com o visual da marca. Não depende do DOM (testável).
+function buildWorkoutPdf(JsPDF, { title, subtitle, rows }) {
+  const doc = new JsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const W = 210, H = 297, M = 14, FOOT = 18;
+  const C = { bg:[8,12,20], bg2:[13,19,33], green:[0,230,118], link:[0,150,80], gold:[255,215,0],
+              text:[20,28,40], dim:[110,124,140], row:[243,247,250], line:[220,228,236], white:[232,240,254] };
+  const fill = c => doc.setFillColor(...c), color = c => doc.setTextColor(...c);
+  const cols = [
+    { k:'n',     x: M,       w: 8,  label: '#' },
+    { k:'name',  x: M + 8,   w: 60, label: t('exercise') },
+    { k:'group', x: M + 68,  w: 38, label: t('muscleGroup') },
+    { k:'sets',  x: M + 106, w: 18, label: t('sets'),  c: true },
+    { k:'reps',  x: M + 124, w: 24, label: t('reps'),  c: true },
+    { k:'load',  x: M + 148, w: 34, label: t('load'),  c: true },
+  ];
+
+  function header(compact) {
+    const h = compact ? 16 : 36;
+    fill(C.bg); doc.rect(0, 0, W, h, 'F');
+    fill(C.gold); doc.rect(0, h, W, 1, 'F');
+    if (compact) {
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(12); color(C.green);
+      doc.text('Treino & Dieta', M, 10.5);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8); color(C.dim);
+      doc.text(String(title).slice(0, 60), W - M, 10.5, { align: 'right' });
+      return h + 8;
+    }
+    // Marca: quadrado verde com "T&D"
+    fill(C.green); doc.roundedRect(M, 9, 18, 18, 3, 3, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); color(C.bg);
+    doc.text('T&D', M + 9, 19.4, { align: 'center' });
+    doc.setFontSize(21); color(C.green);
+    doc.text('Treino & Dieta', M + 24, 18.5);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); color(C.dim);
+    doc.text('DiGIMA — ' + (window.APP_LANG === 'en' ? 'Smart Digital Solutions' : 'Soluções Digitais Inteligentes'), M + 24, 25);
+    doc.setFontSize(8.5);
+    doc.text(new Date().toLocaleDateString(appLocale()), W - M, 18.5, { align: 'right' });
+    return h + 12;
+  }
+
+  function tableHeader(y) {
+    fill(C.bg2); doc.rect(M, y, W - 2 * M, 8, 'F');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); color(C.green);
+    cols.forEach(c => {
+      const lbl = String(c.label).toUpperCase();
+      doc.text(lbl, c.c ? c.x + c.w / 2 : c.x + 2, y + 5.3, c.c ? { align: 'center' } : undefined);
+    });
+    return y + 8;
+  }
+
+  let y = header(false);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16); color(C.text);
+  const titleLines = doc.splitTextToSize(String(title), W - 2 * M);
+  doc.text(titleLines, M, y);
+  y += titleLines.length * 6.5;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); color(C.dim);
+  doc.text(subtitle, M, y);
+  y += 6;
+  y = tableHeader(y);
+
+  if (!rows.length) {
+    doc.setFontSize(10); color(C.dim);
+    doc.text(t('noData'), M + 2, y + 8);
+  }
+
+  rows.forEach((r, i) => {
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5);
+    const nameLines = doc.splitTextToSize(String(r.name || '—'), cols[1].w - 3);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+    const groupLines = doc.splitTextToSize(String(r.group || '—'), cols[2].w - 3);
+    const repsLines  = doc.splitTextToSize(String(r.reps || '—'), cols[4].w - 2);
+    const loadLines  = doc.splitTextToSize(String(r.load || '—'), cols[5].w - 2);
+    doc.setFontSize(7.5);
+    const vidLines   = r.video ? doc.splitTextToSize(`${t('video')}: ${r.video}`, W - 2 * M - 12) : [];
+    const lines = Math.max(nameLines.length, groupLines.length, repsLines.length, loadLines.length);
+    const rowH  = 5 + lines * 4.2 + (vidLines.length ? vidLines.length * 3.6 + 1.5 : 0) + 1.5;
+
+    if (y + rowH > H - FOOT - 4) { doc.addPage(); y = tableHeader(header(true)); }
+
+    if (i % 2 === 0) { fill(C.row); doc.rect(M, y, W - 2 * M, rowH, 'F'); }
+    fill(C.green); doc.rect(M, y, 1, rowH, 'F');
+    doc.setDrawColor(...C.line); doc.setLineWidth(0.2); doc.line(M, y + rowH, W - M, y + rowH);
+
+    const ty = y + 5.5;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9); color(C.dim);
+    doc.text(String(i + 1), cols[0].x + 3, ty);
+    doc.setFontSize(9.5); color(C.text);
+    doc.text(nameLines, cols[1].x + 2, ty, { lineHeightFactor: 1.25 });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); color(C.dim);
+    doc.text(groupLines, cols[2].x + 2, ty, { lineHeightFactor: 1.25 });
+    color(C.text);
+    doc.setFont('helvetica', 'bold');
+    doc.text(String(r.sets || '—'), cols[3].x + cols[3].w / 2, ty, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.text(repsLines, cols[4].x + cols[4].w / 2, ty, { align: 'center', lineHeightFactor: 1.25 });
+    doc.setFont('helvetica', 'bold'); color(C.link);
+    doc.text(loadLines, cols[5].x + cols[5].w / 2, ty, { align: 'center', lineHeightFactor: 1.25 });
+
+    if (vidLines.length) {
+      const vy = y + 5 + lines * 4.2 + 1;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); color(C.link);
+      doc.text(vidLines, cols[1].x + 2, vy, { lineHeightFactor: 1.2 });
+      doc.link(cols[1].x + 2, vy - 3, W - 2 * M - 12, vidLines.length * 3.6 + 1, { url: r.video });
+    }
+    y += rowH;
+  });
+
+  // Rodapé em todas as páginas
+  const pages = doc.getNumberOfPages();
+  for (let p = 1; p <= pages; p++) {
+    doc.setPage(p);
+    fill(C.bg); doc.rect(0, H - FOOT + 4, W, FOOT - 4, 'F');
+    fill(C.green); doc.rect(0, H - FOOT + 4, W, 0.8, 'F');
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8); color(C.white);
+    doc.text(t('footer'), M, H - 6.5);
+    color(C.dim);
+    doc.text(`${p}/${pages}`, W - M, H - 6.5, { align: 'right' });
+  }
+  return doc;
+}
+
+async function wkExportPdf(title, subtitle, rows, filename) {
+  try {
+    const JsPDF = await loadJsPDF();
+    const doc = buildWorkoutPdf(JsPDF, { title, subtitle, rows });
+    doc.save(filename);
+  } catch (e) {
+    console.warn(e);
+    alert(t('pdfError'));
+  }
+}
+
+function wkExportPlanPdf(id) {
+  const tpl = getWorkoutTemplates().find(tp => tp.id === id);
+  if (!tpl) return;
+  const rows = wkPdfRowsFromPlan(tpl);
+  const sub  = `${rows.length} ${t('pdfExercises')} · ${t('pdfGenerated')} ${new Date().toLocaleDateString(appLocale())}`;
+  wkExportPdf(tpl.name, sub, rows, `treino-${pdfSlug(tpl.name)}-${todayKey()}.pdf`);
+}
+
+function wkExportSessionPdf(id) {
+  const s = getWorkoutSessions().find(x => x.id === id);
+  if (!s) return;
+  const rows = wkPdfRowsFromSession(s);
+  const d    = new Date(s.date + 'T00:00:00').toLocaleDateString(appLocale());
+  const sub  = `${t('pdfSession')} ${d} · ${rows.length} ${t('pdfExercises')}`;
+  wkExportPdf(s.templateName, sub, rows, `treino-${pdfSlug(s.templateName)}-${s.date}.pdf`);
 }
 
 // backward-compat stubs (dados antigos de treino individual)
@@ -1044,7 +1573,32 @@ function saveGoals() {
   alert('✅ ' + t('save'));
 }
 
-function exportData() {
+async function exportMediaData() {
+  const out = {};
+  try {
+    for (const id of await MediaDB.keys()) {
+      const blob = await MediaDB.get(id);
+      if (!blob) continue;
+      out[id] = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(r.result); r.onerror = () => rej(r.error);
+        r.readAsDataURL(blob);
+      });
+    }
+  } catch (e) { console.warn('exportMediaData', e); }
+  return out;
+}
+
+async function importMediaData(media) {
+  if (!media || typeof media !== 'object') return;
+  for (const [id, dataUrl] of Object.entries(media)) {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) continue;
+    try { await MediaDB.put(id, await (await fetch(dataUrl)).blob()); }
+    catch (e) { console.warn('importMediaData', id, e); }
+  }
+}
+
+async function exportData() {
   const data = {
     workouts:       getWorkouts(),
     wt_templates:   getWorkoutTemplates(),
@@ -1054,7 +1608,8 @@ function exportData() {
     daily:          getDaily(),
     goals:          getGoals(),
     customCats:     getCustomCats(),
-    appVersion:     'v2',
+    media:          await exportMediaData(),   // GIFs enviados (IndexedDB)
+    appVersion:     'v3',
     exportedAt:     new Date().toISOString(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -1072,7 +1627,7 @@ function importData() {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = ev => {
+    reader.onload = async ev => {
       try {
         const d = JSON.parse(ev.target.result);
         // Valida que é um backup do app
@@ -1091,6 +1646,7 @@ function importData() {
         restore('daily',        getDaily);
         restore('goals',        getGoals);
         restore('customCats',   getCustomCats);
+        await importMediaData(d.media);
         alert('✅ Dados importados com sucesso!\nA página será recarregada.');
         location.reload();
       } catch {
@@ -1412,6 +1968,12 @@ function renderHelp() {
          'Sim. Abra o app no <strong>Safari</strong> (obrigatório no iOS), toque no ícone de partilha (⎙) e selecione "Adicionar ao Ecrã Principal". O app ficará como ícone na tela inicial.'],
         ['Como adiciono os meus próprios grupos musculares ou categorias de alimentos?',
          'Vá à aba <strong>Categorias</strong> e adicione as suas categorias personalizadas. Elas aparecerão automaticamente nos formulários de treino e refeições.'],
+        ['Como adiciono vídeo ou GIF a um exercício?',
+         'Em <strong>Treinos → Planos</strong>, ao adicionar ou editar um exercício, toque em <strong>🎬 Vídeo / GIF</strong>. Cole o link do vídeo (YouTube ou qualquer site) e, se quiser, a URL de um GIF ou envie um GIF do aparelho (até 2MB — fica salvo no próprio aparelho, no IndexedDB). Na lista de planos aparece o botão <strong>▶ Ver execução</strong> e a prévia do GIF. Sem internet, GIFs por link mostram um aviso; GIFs enviados continuam a aparecer.'],
+        ['Como vejo a evolução de carga de um exercício?',
+         'Em <strong>Treinos → Evolução</strong>, escolha o exercício para ver o gráfico da carga máxima ao longo do tempo, o recorde pessoal 🏆 e quanto evoluiu desde o primeiro registro. Nomes como "Supino Reto" e "supino  reto" são agrupados automaticamente.'],
+        ['Como exporto um treino em PDF?',
+         'Toque em <strong>📄 PDF</strong> num plano (Treinos → Planos) ou numa sessão (Treinos → Histórico). O PDF traz nome, grupo muscular, séries, reps, carga e link do vídeo de cada exercício — e é gerado no próprio aparelho, mesmo offline.'],
         ['Os dados do backup incluem os treinos e sessões?',
          'Sim. O ficheiro JSON de backup inclui absolutamente tudo: planos de treino, sessões registadas, refeições, pesos, objetivos, categorias personalizadas e o histórico diário de água e sono.'],
         ['Como apago todos os dados e começar do zero?',
@@ -1471,6 +2033,12 @@ function renderHelp() {
          'Sim. Abra no <strong>Safari</strong>, toque em Partilhar (⎙) e selecione "Adicionar ao Ecrã Principal".'],
         ['Como adiciono categorias personalizadas?',
          'Vá ao separador <strong>Categorias</strong> e adicione as suas categorias de alimentos ou exercícios.'],
+        ['Como adiciono vídeo ou GIF a um exercício?',
+         'Em <strong>Treinos → Planos</strong>, ao adicionar ou editar um exercício, toque em <strong>🎬 Vídeo / GIF</strong>. Cole a ligação do vídeo (YouTube ou qualquer site) e, se quiser, o URL de um GIF ou carregue um GIF do dispositivo (até 2 MB — fica guardado no próprio dispositivo, no IndexedDB). Na lista de planos aparece o botão <strong>▶ Ver execução</strong> e a pré-visualização do GIF. Sem internet, GIFs por ligação mostram um aviso; GIFs carregados continuam a aparecer.'],
+        ['Como vejo a evolução de carga de um exercício?',
+         'Em <strong>Treinos → Evolução</strong>, escolha o exercício para ver o gráfico da carga máxima ao longo do tempo, o recorde pessoal 🏆 e quanto evoluiu desde o primeiro registo. Nomes como "Supino Reto" e "supino  reto" são agrupados automaticamente.'],
+        ['Como exporto um treino em PDF?',
+         'Toque em <strong>📄 PDF</strong> num plano (Treinos → Planos) ou numa sessão (Treinos → Histórico). O PDF inclui nome, grupo muscular, séries, reps, carga e ligação do vídeo de cada exercício — e é gerado no próprio dispositivo, mesmo offline.'],
         ['O backup inclui as sessões de treino?',
          'Sim, o JSON de backup inclui tudo: planos, sessões, refeições, pesos, objetivos e categorias.'],
         ['Como apagar todos os dados?',
@@ -1530,6 +2098,12 @@ function renderHelp() {
          'Yes. Open the app in <strong>Safari</strong> (required on iOS), tap the Share icon (⎙) and select "Add to Home Screen".'],
         ['How do I add custom muscle groups or food categories?',
          'Go to the <strong>Categories</strong> tab and add your custom categories. They will appear automatically in the workout and meal forms.'],
+        ['How do I add a video or GIF to an exercise?',
+         'In <strong>Workouts → Plans</strong>, when adding or editing an exercise, tap <strong>🎬 Video / GIF</strong>. Paste a video link (YouTube or any site) and, optionally, a GIF URL or upload a GIF from your device (up to 2MB — stored on the device itself, in IndexedDB). The plan list then shows a <strong>▶ Watch form</strong> button and a GIF preview. Offline, GIFs from links show a notice; uploaded GIFs keep working.'],
+        ['How do I see the load progression of an exercise?',
+         'In <strong>Workouts → Evolution</strong>, pick an exercise to see a chart of its max load over time, your personal record 🏆 and how much you progressed since the first log. Names like "Bench Press" and "bench  press" are grouped automatically.'],
+        ['How do I export a workout as PDF?',
+         'Tap <strong>📄 PDF</strong> on a plan (Workouts → Plans) or on a session (Workouts → History). The PDF lists each exercise\'s name, muscle group, sets, reps, load and video link — and it is generated on your device, even offline.'],
         ['Does the backup include workout sessions?',
          'Yes. The JSON backup file includes everything: workout plans, logged sessions, meals, weights, goals, custom categories and the daily water/sleep history.'],
         ['How do I delete all data and start fresh?',
@@ -1733,9 +2307,9 @@ function changeCurrency(cur) {
 }
 
 function rebuildApp() {
+  const active = document.querySelector('.tab-btn.active')?.id?.replace('tab-','') || 'dashboard';
   buildTabBar();
   buildFooter();
-  const active = document.querySelector('.tab-btn.active')?.id?.replace('tab-','') || 'dashboard';
   renderDashboard(); // always refresh dash
   switchTab(active);
 }
