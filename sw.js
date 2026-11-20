@@ -1,5 +1,6 @@
 // Treino & Dieta — Service Worker (100% offline)
-const CACHE_NAME = 'treino-dieta-v5';
+const CACHE_NAME = 'treino-dieta-v6';
+const ICON_SIZES = [72, 96, 128, 144, 152, 192, 384, 512];
 const ASSETS = [
   './',
   'index.html',
@@ -9,18 +10,18 @@ const ASSETS = [
   'manifest.json',
   'vendor/chart.umd.min.js',   // gráficos
   'vendor/jspdf.umd.min.js',   // geração de PDF offline
-];
-// Opcionais: entram no cache se existirem (não quebram a instalação)
-const OPTIONAL_ASSETS = [
-  'icons/icon-72.png', 'icons/icon-96.png', 'icons/icon-128.png', 'icons/icon-144.png',
-  'icons/icon-152.png', 'icons/icon-192.png', 'icons/icon-384.png', 'icons/icon-512.png',
+  'icons/icon.svg',
+  'icons/favicon-32.png',
+  'icons/apple-touch-icon.png',
+  'icons/icon-maskable-192.png',
+  'icons/icon-maskable-512.png',
+  ...ICON_SIZES.map(s => `icons/icon-${s}.png`),
 ];
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     await cache.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })));
-    await Promise.all(OPTIONAL_ASSETS.map(u => cache.add(u).catch(() => {})));
     await self.skipWaiting();
   })());
 });

@@ -3,6 +3,7 @@
 // ──────────────────────────────────────────────
 window.APP_LANG = localStorage.getItem('td_lang') || 'pt-br';
 window.APP_CURRENCY = localStorage.getItem('td_currency') || 'BRL';
+const APP_VERSION = '3.0';
 
 const DB = {
   get: k => { try { return JSON.parse(localStorage.getItem('td_' + k)) } catch { return null } },
@@ -180,7 +181,7 @@ function renderDashboard() {
     <div class="card">
       <div class="card-title">💧 ${t('water')} & 😴 ${t('sleep')}</div>
       <div class="progress-wrap">
-        <div class="progress-label"><span>${t('water')}</span><span>${water} / ${goals.water} copos</span></div>
+        <div class="progress-label"><span>${t('water')}</span><span>${water} / ${goals.water} ${t('glasses')}</span></div>
         ${progressBar(water, goals.water, 'blue')}
       </div>
       <div class="progress-wrap">
@@ -209,10 +210,10 @@ function renderRecentWorkouts(n) {
       return `
       <div class="list-item">
         <div class="list-item-info">
-          <div class="list-item-name">${s.templateName}</div>
-          <div class="list-item-sub">${fmtDate(s.date)} · ${s.exercises?.length||0} exercícios</div>
+          <div class="list-item-name">${esc(s.templateName)}</div>
+          <div class="list-item-sub">${fmtDate(s.date)} · ${plural(s.exercises?.length||0,'exerciseLc','exercisesLc')}</div>
         </div>
-        <div class="list-item-meta">${totalSets} séries</div>
+        <div class="list-item-meta">${plural(totalSets,'setLc','setsLc')}</div>
       </div>`;
     }).join('')}</div>`;
   }
@@ -247,10 +248,10 @@ function renderRecentMeals(n) {
 // ──────────────────────────────────────────────
 function renderWorkouts() {
   const labels = [
-    ['planos',    '📋 Planos'],
-    ['registrar', '➕ Registrar'],
-    ['historico', '🕐 Histórico'],
-    ['evolucao',  '📈 Evolução'],
+    ['planos',    t('wkTabPlans')],
+    ['registrar', t('wkTabLog')],
+    ['historico', t('wkTabHistory')],
+    ['evolucao',  t('wkTabEvo')],
   ];
   document.getElementById('panel-workouts').innerHTML = `
     <div class="sub-nav">
@@ -426,24 +427,24 @@ function renderWkPlanos() {
 
   document.getElementById('wk-content').innerHTML = `
     <div class="card">
-      <div class="card-title">${editTpl ? '✏️ Editar Plano' : '➕ Novo Plano de Treino'}</div>
+      <div class="card-title">${editTpl ? t('planEdit') : t('planNew')}</div>
       <div class="form-group mb-8">
-        <label>Nome do Treino</label>
-        <input id="tpl-name" type="text" placeholder="Ex: Treino A · Peito &amp; Tríceps"
+        <label>${t('planName')}</label>
+        <input id="tpl-name" type="text" placeholder="${esc(t('planNamePh'))}"
           value="${esc(editTpl?.name || '')}">
       </div>
       <div id="tpl-ex-list">
         ${(editTpl?.exercises || []).map(ex => wkExRowHtml(ex, groups)).join('')}
       </div>
-      <button class="btn btn-secondary btn-sm mt-8" onclick="wkAddExRow()">+ Exercício</button>
+      <button class="btn btn-secondary btn-sm mt-8" onclick="wkAddExRow()">${t('addExercise')}</button>
       <div class="flex gap-8 mt-12">
-        <button class="btn btn-primary" onclick="wkSavePlan()">${editTpl ? '💾 Atualizar' : '✅ Criar Plano'}</button>
-        ${editTpl ? `<button class="btn btn-secondary" onclick="wkEditId=null;renderWorkouts()">Cancelar</button>` : ''}
+        <button class="btn btn-primary" onclick="wkSavePlan()">${editTpl ? t('updatePlan') : t('createPlan')}</button>
+        ${editTpl ? `<button class="btn btn-secondary" onclick="wkEditId=null;renderWorkouts()">${t('cancel')}</button>` : ''}
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title">🏋️ Meus Planos (${templates.length})</div>
+      <div class="card-title">${t('myPlans')} (${templates.length})</div>
       ${templates.length ? templates.map(tpl => `
         <div style="border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:10px">
           <div class="flex-between mb-8 gap-8">
@@ -471,9 +472,9 @@ function renderWkPlanos() {
                   ${exMediaHtml(ex)}
                 </div>`;
               }).join('')}
-            </div>` : `<p class="text-dim text-sm mb-8">Sem exercícios</p>`}
+            </div>` : `<p class="text-dim text-sm mb-8">${t('noExercises')}</p>`}
           <button class="btn btn-primary btn-sm btn-full" onclick="wkStartSession('${esc(tpl.id)}')">
-            ▶️ Registrar Sessão
+            ${t('logSession')}
           </button>
         </div>`).join('') : noData()}
     </div>
@@ -578,7 +579,7 @@ function wkGifRemove(btn) {
 
 function wkSavePlan() {
   const name = document.getElementById('tpl-name').value.trim();
-  if (!name) { alert('Dê um nome ao treino!'); return; }
+  if (!name) { alert(t('planNameRequired')); return; }
   const rows = [...document.querySelectorAll('#tpl-ex-list .wk-ex-row')];
   const exercises = [];
   for (const row of rows) {
@@ -623,7 +624,7 @@ function wkSavePlan() {
 function wkEditPlan(id)   { wkEditId = id; wkView = 'planos'; renderWorkouts(); }
 
 function wkDeletePlan(id) {
-  if (!confirm('Excluir este plano de treino?')) return;
+  if (!confirm(t('confirmDeletePlan'))) return;
   DB.set('wt_templates', getWorkoutTemplates().filter(tp => tp.id !== id));
   if (wkEditId === id) wkEditId = null;
   renderWorkouts();
@@ -664,23 +665,23 @@ function renderWkRegistrar() {
     // Picker inicial
     document.getElementById('wk-content').innerHTML = `
       <div class="card">
-        <div class="card-title">▶️ Iniciar Sessão de Treino</div>
+        <div class="card-title">${t('startSessionTitle')}</div>
         ${!tpls.length ? `
-          <p class="text-dim text-sm mb-8">Crie um <strong>Plano</strong> antes de registrar uma sessão.</p>
+          <p class="text-dim text-sm mb-8">${t('needPlanFirst')}</p>
           <button class="btn btn-primary btn-sm" onclick="wkView='planos';renderWorkouts()">
-            📋 Criar Plano
+            ${t('createPlanShort')}
           </button>` : `
           <div class="form-group mb-8">
-            <label>Plano de Treino</label>
+            <label>${t('workoutPlan')}</label>
             <select id="reg-tpl">
               ${tpls.map(tp => `<option value="${esc(tp.id)}">${esc(tp.name)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group mb-12">
-            <label>Data</label>
+            <label>${t('date')}</label>
             <input id="reg-date" type="date" value="${todayKey()}">
           </div>
-          <button class="btn btn-primary btn-full" onclick="wkInitDraft()">▶️ Iniciar</button>`}
+          <button class="btn btn-primary btn-full" onclick="wkInitDraft()">${t('startBtn')}</button>`}
       </div>`;
     return;
   }
@@ -695,7 +696,7 @@ function renderWkRegistrar() {
           <div style="font-size:1.05rem;font-weight:800;color:var(--green)">${esc(wkDraft.templateName)}</div>
           <div class="text-dim text-xs">${wkDraft.date}</div>
         </div>
-        <button class="btn btn-secondary btn-sm" onclick="wkDraft=null;renderWorkouts()">✕ Cancelar</button>
+        <button class="btn btn-secondary btn-sm" onclick="wkDraft=null;renderWorkouts()">✕ ${t('cancel')}</button>
       </div>
     </div>
 
@@ -706,11 +707,11 @@ function renderWkRegistrar() {
             <div style="font-weight:700;font-size:.95rem">${esc(ex.name)}</div>
             <span class="badge badge-green" style="margin-top:4px">${esc(ex.muscleGroup)}</span>
           </div>
-          <button class="btn btn-primary btn-sm" onclick="wkAddSet(${ei})">+ Série</button>
+          <button class="btn btn-primary btn-sm" onclick="wkAddSet(${ei})">${t('addSet')}</button>
         </div>
         ${exMediaHtml(ex)}
         <div class="set-header">
-          <span>#</span><span>Reps</span><span>Carga (kg)</span><span></span>
+          <span>#</span><span>${t('reps')}</span><span>${t('load')}</span><span></span>
         </div>
         ${ex.sets.map((set, si) => `
           <div class="set-grid">
@@ -727,7 +728,7 @@ function renderWkRegistrar() {
     <button class="btn btn-primary btn-full mt-8"
       style="font-size:.95rem;padding:14px;letter-spacing:.3px"
       onclick="wkSaveSession()">
-      💾 Salvar Sessão · ${totalSets} série${totalSets !== 1 ? 's' : ''}
+      ${t('saveSession')} · ${plural(totalSets,'setLc','setsLc')}
     </button>
   `;
   hydrateGifs(document.getElementById('wk-content'));
@@ -768,7 +769,7 @@ function wkSaveSession() {
         .map(s => ({ reps: parseFloat(s.reps) || 0, load: parseFloat(s.load) || 0 })),
     })).filter(ex => ex.sets.length > 0),
   };
-  if (!session.exercises.length) { alert('Adicione pelo menos uma série!'); return; }
+  if (!session.exercises.length) { alert(t('needOneSet')); return; }
   const sessions = getWorkoutSessions();
   sessions.unshift(session);
   DB.set('wt_sessions', sessions);
@@ -813,7 +814,7 @@ function renderWkHistorico() {
             <div class="flex-between mb-8 gap-8">
               <div style="min-width:0">
                 <div style="font-weight:800;color:var(--green);overflow-wrap:anywhere">${esc(s.templateName)}</div>
-                <div class="text-dim text-xs">${s.exercises?.length||0} exercícios · ${totalSets} séries</div>
+                <div class="text-dim text-xs">${plural(s.exercises?.length||0,'exerciseLc','exercisesLc')} · ${plural(totalSets,'setLc','setsLc')}</div>
               </div>
               <div class="flex gap-8" style="flex-shrink:0">
                 <button class="btn btn-secondary btn-sm" onclick="wkExportSessionPdf('${esc(s.id)}')"
@@ -832,7 +833,7 @@ function renderWkHistorico() {
                     <span style="background:var(--bg3);border:1px solid var(--border);
                                  border-radius:6px;padding:4px 10px;font-size:.78rem">
                       <span class="text-dim">${si+1}.</span>
-                      ${set.reps} reps
+                      ${set.reps} ${t('repsLc')}
                       ${set.load ? `· <strong style="color:var(--green)">${set.load}kg</strong>` : ''}
                     </span>`).join('')}
                 </div>
@@ -844,7 +845,7 @@ function renderWkHistorico() {
 }
 
 function wkDeleteSession(id) {
-  if (!confirm('Excluir esta sessão?')) return;
+  if (!confirm(t('confirmDeleteSession'))) return;
   DB.set('wt_sessions', getWorkoutSessions().filter(s => s.id !== id));
   renderWorkouts(); renderDashboard();
 }
@@ -937,7 +938,7 @@ function renderWkEvolucao() {
           <div class="text-dim text-xs">${fmtDate(first.date)}</div>
         </div>
       </div>
-      <p class="text-dim text-xs mt-8" style="text-align:right">${g.points.length} ${t('evoRecords')}</p>`;
+      <p class="text-dim text-xs mt-8" style="text-align:right">${plural(g.points.length,'evoRecordLc','evoRecords')}</p>`;
   }
 
   document.getElementById('wk-content').innerHTML = `
@@ -1020,7 +1021,7 @@ function loadJsPDF() {
   if (!_jsPDFPromise) {
     _jsPDFPromise = new Promise((res, rej) => {
       const s = document.createElement('script');
-      s.src = 'vendor/jspdf.umd.min.js?v=5';
+      s.src = 'vendor/jspdf.umd.min.js?v=6';
       s.onload  = () => window.jspdf?.jsPDF ? res(window.jspdf.jsPDF) : rej(new Error('jsPDF'));
       s.onerror = () => rej(new Error('jsPDF load'));
       document.head.appendChild(s);
@@ -1120,7 +1121,7 @@ function buildWorkoutPdf(JsPDF, { title, subtitle, rows }) {
     doc.setFontSize(21); color(C.green);
     doc.text('Treino & Dieta', M + 24, 18.5);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); color(C.dim);
-    doc.text('DiGIMA — ' + (window.APP_LANG === 'en' ? 'Smart Digital Solutions' : 'Soluções Digitais Inteligentes'), M + 24, 25);
+    doc.text(t('brandTagline'), M + 24, 25);
     doc.setFontSize(8.5);
     doc.text(new Date().toLocaleDateString(appLocale()), W - M, 18.5, { align: 'right' });
     return h + 12;
@@ -1222,7 +1223,7 @@ function wkExportPlanPdf(id) {
   const tpl = getWorkoutTemplates().find(tp => tp.id === id);
   if (!tpl) return;
   const rows = wkPdfRowsFromPlan(tpl);
-  const sub  = `${rows.length} ${t('pdfExercises')} · ${t('pdfGenerated')} ${new Date().toLocaleDateString(appLocale())}`;
+  const sub  = `${plural(rows.length,'exerciseLc','pdfExercises')} · ${t('pdfGenerated')} ${new Date().toLocaleDateString(appLocale())}`;
   wkExportPdf(tpl.name, sub, rows, `treino-${pdfSlug(tpl.name)}-${todayKey()}.pdf`);
 }
 
@@ -1231,7 +1232,7 @@ function wkExportSessionPdf(id) {
   if (!s) return;
   const rows = wkPdfRowsFromSession(s);
   const d    = new Date(s.date + 'T00:00:00').toLocaleDateString(appLocale());
-  const sub  = `${t('pdfSession')} ${d} · ${rows.length} ${t('pdfExercises')}`;
+  const sub  = `${t('pdfSession')} ${d} · ${plural(rows.length,'exerciseLc','pdfExercises')}`;
   wkExportPdf(s.templateName, sub, rows, `treino-${pdfSlug(s.templateName)}-${s.date}.pdf`);
 }
 
@@ -1253,7 +1254,7 @@ function renderMeals() {
       <div class="form-grid">
         <div class="form-group" style="grid-column:1/-1">
           <label>${t('food')}</label>
-          <input id="m-food" type="text" placeholder="Ex: Frango grelhado">
+          <input id="m-food" type="text" placeholder="${esc(t('mealFoodPh'))}">
         </div>
         <div class="form-group">
           <label>${t('meal')}</label>
@@ -1304,7 +1305,7 @@ function renderMealList(ms) {
           <span class="badge badge-gold">${m.meal}</span>
           <span style="margin-left:6px">${fmtDate(m.date)}</span>
         </div>
-        <div class="list-item-sub mt-8">P:${m.protein||0}g · C:${m.carbs||0}g · G:${m.fat||0}g</div>
+        <div class="list-item-sub mt-8">${t('macroP')}:${m.protein||0}g · ${t('macroC')}:${m.carbs||0}g · ${t('macroF')}:${m.fat||0}g</div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <div class="list-item-meta">${m.calories} kcal</div>
@@ -1364,7 +1365,7 @@ function renderWeight() {
     </div>
 
     <div class="card">
-      <div class="card-title">📋 Histórico</div>
+      <div class="card-title">📋 ${t('historyTitle')}</div>
       ${renderWeightList(ws, goals)}
     </div>
   `;
@@ -1447,12 +1448,12 @@ function renderWaterSleep() {
   document.getElementById('panel-water').innerHTML = `
     <div class="card">
       <div class="card-title">💧 ${t('water')} — ${todayKey()}</div>
-      <p class="text-sm text-dim mb-8">${water} / ${goals.water} ${t('waterGoal')} água</p>
+      <p class="text-sm text-dim mb-8">${water} / ${goals.water} ${t('waterGoal')} ${t('water').toLowerCase()}</p>
       <div class="water-track">${glasses}</div>
       <div class="flex gap-8 mt-12">
         <button class="btn btn-secondary btn-sm" onclick="setWater(Math.max(0, ${water}-1))">−</button>
-        <button class="btn btn-primary btn-sm" onclick="setWater(Math.min(${goals.water+4}, ${water}+1))">+ Copo</button>
-        <button class="btn btn-secondary btn-sm" onclick="setWater(0)">Reset</button>
+        <button class="btn btn-primary btn-sm" onclick="setWater(Math.min(${goals.water+4}, ${water}+1))">${t('addGlass')}</button>
+        <button class="btn btn-secondary btn-sm" onclick="setWater(0)">${t('reset')}</button>
       </div>
     </div>
 
@@ -1463,12 +1464,12 @@ function renderWaterSleep() {
       <div class="flex gap-8 mt-12">
         <button class="btn btn-secondary btn-sm" onclick="setSleep(Math.max(0, ${sleep}-1))">−1h</button>
         <button class="btn btn-primary btn-sm" onclick="setSleep(Math.min(24, ${sleep}+1))">+1h</button>
-        <button class="btn btn-secondary btn-sm" onclick="setSleep(0)">Reset</button>
+        <button class="btn btn-secondary btn-sm" onclick="setSleep(0)">${t('reset')}</button>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-title">📊 Histórico Semanal</div>
+      <div class="card-title">📊 ${t('weeklyHistory')}</div>
       <div class="chart-wrap"><canvas id="chart-water-sleep"></canvas></div>
     </div>
   `;
@@ -1549,8 +1550,8 @@ function renderGoals() {
     </div>
 
     <div class="card">
-      <div class="card-title">💾 Backup</div>
-      <p class="text-sm text-dim mb-8">Exporte todos os seus dados como JSON para backup.</p>
+      <div class="card-title">💾 ${t('backupTitle')}</div>
+      <p class="text-sm text-dim mb-8">${t('backupGoalsDesc')}</p>
       <button class="btn btn-gold btn-full" onclick="exportData()">📦 ${t('export')}</button>
     </div>
   `;
@@ -1570,7 +1571,7 @@ function saveGoals() {
   DB.set('goals', g);
   renderDashboard();
   renderWaterSleep();
-  alert('✅ ' + t('save'));
+  alert(t('savedOk'));
 }
 
 async function exportMediaData() {
@@ -1632,7 +1633,7 @@ function importData() {
         const d = JSON.parse(ev.target.result);
         // Valida que é um backup do app
         if (!d.exportedAt && !d.goals && !d.meals) {
-          alert('❌ Ficheiro inválido. Use um backup JSON exportado por este app.');
+          alert(t('importInvalid'));
           return;
         }
         const restore = (key, getter) => {
@@ -1647,10 +1648,10 @@ function importData() {
         restore('goals',        getGoals);
         restore('customCats',   getCustomCats);
         await importMediaData(d.media);
-        alert('✅ Dados importados com sucesso!\nA página será recarregada.');
+        alert(t('importOk'));
         location.reload();
       } catch {
-        alert('❌ Erro ao ler o ficheiro. Verifique se é um JSON válido.');
+        alert(t('importError'));
       }
     };
     reader.readAsText(file);
@@ -1764,7 +1765,7 @@ function buildReportCharts() {
       data: {
         labels: muscleEntries.map(([k]) => k),
         datasets: [{
-          label: 'Treinos', data: muscleEntries.map(([,v]) => v),
+          label: t('chartWorkouts'), data: muscleEntries.map(([,v]) => v),
           backgroundColor: muscleEntries.map((_, i) => neonColors[i % neonColors.length] + 'BB'),
           borderColor: muscleEntries.map((_, i) => neonColors[i % neonColors.length]),
           borderWidth: 1, borderRadius: 4
@@ -1909,11 +1910,10 @@ function renderInstall() {
     </div>
 
     <div class="card">
-      <div class="card-title">ℹ️ Sobre o App</div>
+      <div class="card-title">${t('aboutApp')}</div>
       <p class="text-sm" style="line-height:1.7">
-        <strong class="text-green">Treino & Dieta</strong> é um app PWA que funciona 100% offline.<br>
-        Todos os dados ficam salvos no seu dispositivo.<br><br>
-        <span class="text-dim">Versão 1.0 · ${t('footer')}</span>
+        ${t('aboutAppText')}<br><br>
+        <span class="text-dim">${t('version')} ${APP_VERSION} · ${t('footer')}</span>
       </p>
     </div>
   `;
@@ -1926,7 +1926,6 @@ function switchOS(os) { installOS = os; renderInstall(); }
 // ──────────────────────────────────────────────
 function renderHelp() {
   const lang = window.APP_LANG || 'pt-br';
-  const isEN = lang === 'en';
 
   /* ── conteúdo por idioma ── */
   const content = {
@@ -1935,37 +1934,37 @@ function renderHelp() {
       startSteps: [
         ['⚙️ Configure as Metas',     'Vá à aba <strong>Metas</strong> e defina o seu peso alvo, altura, metas calóricas e de macros.'],
         ['📋 Crie os Planos de Treino','Na aba <strong>Treinos → Planos</strong>, crie os seus treinos (ex: Treino A, Treino B) com os exercícios de cada um.'],
-        ['➕ Registe a Primeira Sessão','Em <strong>Treinos → Registrar</strong>, selecione um plano, escolha a data e preencha séries, reps e carga.'],
-        ['🍽️ Adicione Refeições',      'Na aba <strong>Refeições</strong>, registe o que comeu com calorias e macronutrientes.'],
-        ['⚖️ Registe o Peso',          'Na aba <strong>Peso</strong>, adicione o seu peso regularmente para acompanhar a evolução e o IMC.'],
+        ['➕ Registre a Primeira Sessão','Em <strong>Treinos → Registrar</strong>, selecione um plano, escolha a data e preencha séries, reps e carga.'],
+        ['🍽️ Adicione Refeições',      'Na aba <strong>Refeições</strong>, registre o que comeu com calorias e macronutrientes.'],
+        ['⚖️ Registre o Peso',          'Na aba <strong>Peso</strong>, adicione o seu peso regularmente para acompanhar a evolução e o IMC.'],
         ['💧 Acompanhe Água e Sono',   'Na aba <strong>Água & Sono</strong>, marque os copos de água e as horas dormidas diariamente.'],
         ['📊 Veja os Relatórios',      'Na aba <strong>Relatórios</strong> encontrará gráficos de evolução de peso, calorias vs meta e muito mais.'],
       ],
       tabsTitle: 'Guia das Abas',
       tabsData: [
-        ['🏠', 'Dashboard',    'Visão geral do dia: peso actual, meta, calorias consumidas, macros, água, sono e resumo dos treinos e refeições recentes.'],
-        ['🏋️', 'Treinos',      'Crie planos de treino com múltiplos exercícios, registe sessões com séries/reps/carga e acompanhe a evolução de carga ao longo do tempo.'],
-        ['🍽️', 'Refeições',    'Registe os alimentos consumidos com calorias, proteína, carboidratos e gordura. Os totais do dia aparecem no Dashboard.'],
-        ['⚖️', 'Peso',         'Historial de peso com cálculo automático do IMC. Inclui gráfico de evolução semanal/mensal.'],
-        ['💧', 'Água & Sono',  'Controlo diário de hidratação (copos) e horas de sono. Toque nos copos para marcar e nas estrelas para registar o sono.'],
+        ['🏠', 'Dashboard',    'Visão geral do dia: peso atual, meta, calorias consumidas, macros, água, sono e resumo dos treinos e refeições recentes.'],
+        ['🏋️', 'Treinos',      'Crie planos de treino com múltiplos exercícios, registre sessões com séries/reps/carga e acompanhe a evolução de carga ao longo do tempo.'],
+        ['🍽️', 'Refeições',    'Registre os alimentos consumidos com calorias, proteína, carboidratos e gordura. Os totais do dia aparecem no Dashboard.'],
+        ['⚖️', 'Peso',         'Histórico de peso com cálculo automático do IMC. Inclui gráfico de evolução semanal/mensal.'],
+        ['💧', 'Água & Sono',  'Controle diário de hidratação (copos) e horas de sono. Toque nos copos para marcar e nas estrelas para registrar o sono.'],
         ['🎯', 'Metas',        'Configure todos os seus objetivos: peso alvo, altura, meta calórica, macros e metas de água e sono. Também contém o botão de exportar backup.'],
         ['📊', 'Relatórios',   'Gráficos detalhados: evolução do peso, calorias diárias vs meta, treinos por grupo muscular e distribuição de macros de hoje.'],
-        ['🗂️', 'Categorias',   'Crie categorias personalizadas de alimentos e de exercícios que aparecerão nos formulários de registo.'],
+        ['🗂️', 'Categorias',   'Crie categorias personalizadas de alimentos e de exercícios que aparecerão nos formulários de registro.'],
         ['📱', 'Instalar',     'Instruções passo a passo para instalar o app na tela inicial do Android (Chrome) ou iOS (Safari) e usar offline.'],
-        ['❓', 'Ajuda',        'Esta página — guia de utilização, FAQ e informações de backup.'],
+        ['❓', 'Ajuda',        'Esta página — guia de uso, FAQ e informações de backup.'],
       ],
       faqTitle: 'Perguntas Frequentes',
       faqs: [
         ['Os dados somem se fechar o app?',
-         'Não. Todos os dados ficam guardados no <strong>localStorage</strong> do seu browser/dispositivo. Fechar o app, desligar o telemovel ou reiniciar o browser <em>não</em> apaga os seus dados. Os dados só desaparecem se limpar manualmente os dados do site nas definições do browser.'],
+         'Não. Todos os dados ficam salvos no <strong>localStorage</strong> do seu navegador/dispositivo. Fechar o app, desligar o celular ou reiniciar o navegador <em>não</em> apaga os seus dados. Os dados só desaparecem se limpar manualmente os dados do site nas configurações do navegador.'],
         ['Funciona sem internet?',
-         'Sim, 100% offline. Após a primeira abertura, o app instala um Service Worker que guarda todos os ficheiros em cache. Pode usar o app completamente sem ligação à internet.'],
+         'Sim, 100% offline. Após a primeira abertura, o app instala um Service Worker que salva todos os arquivos em cache. Você pode usar o app completamente sem conexão com a internet.'],
         ['Os dados ficam na nuvem ou no meu dispositivo?',
-         'Apenas no seu dispositivo. Não existe servidor, não existe conta, não existe sincronização. Os dados estão exclusivamente no localStorage do browser onde o app foi aberto.'],
-        ['Se mudar de browser ou dispositivo, perco os dados?',
-         'Sim, porque cada browser tem o seu próprio localStorage. Para transferir dados, use a função <strong>Exportar JSON</strong> (aba Metas) para criar um backup e depois <strong>Importar</strong> (aba Ajuda) no novo browser/dispositivo.'],
+         'Apenas no seu dispositivo. Não existe servidor, não existe conta, não existe sincronização. Os dados estão exclusivamente no localStorage do navegador onde o app foi aberto.'],
+        ['Se mudar de navegador ou dispositivo, perco os dados?',
+         'Sim, porque cada navegador tem o seu próprio localStorage. Para transferir dados, use a função <strong>Exportar JSON</strong> (aba Metas) para criar um backup e depois <strong>Importar</strong> (aba Ajuda) no novo navegador/dispositivo.'],
         ['Posso instalar o app no iPhone?',
-         'Sim. Abra o app no <strong>Safari</strong> (obrigatório no iOS), toque no ícone de partilha (⎙) e selecione "Adicionar ao Ecrã Principal". O app ficará como ícone na tela inicial.'],
+         'Sim. Abra o app no <strong>Safari</strong> (obrigatório no iOS), toque no ícone de compartilhamento (⎙) e selecione "Adicionar à Tela de Início". O app ficará como ícone na tela inicial.'],
         ['Como adiciono os meus próprios grupos musculares ou categorias de alimentos?',
          'Vá à aba <strong>Categorias</strong> e adicione as suas categorias personalizadas. Elas aparecerão automaticamente nos formulários de treino e refeições.'],
         ['Como adiciono vídeo ou GIF a um exercício?',
@@ -1975,24 +1974,24 @@ function renderHelp() {
         ['Como exporto um treino em PDF?',
          'Toque em <strong>📄 PDF</strong> num plano (Treinos → Planos) ou numa sessão (Treinos → Histórico). O PDF traz nome, grupo muscular, séries, reps, carga e link do vídeo de cada exercício — e é gerado no próprio aparelho, mesmo offline.'],
         ['Os dados do backup incluem os treinos e sessões?',
-         'Sim. O ficheiro JSON de backup inclui absolutamente tudo: planos de treino, sessões registadas, refeições, pesos, objetivos, categorias personalizadas e o histórico diário de água e sono.'],
-        ['Como apago todos os dados e começar do zero?',
-         'Nas <strong>Definições do Browser → Privacidade → Dados de sites</strong>, procure "localhost" (ou o domínio onde o app está) e elimine os dados. Ou manualmente pelo DevTools (F12 → Application → Local Storage → Clear).'],
+         'Sim. O arquivo JSON de backup inclui absolutamente tudo: planos de treino, sessões registradas, refeições, pesos, objetivos, categorias personalizadas e o histórico diário de água e sono.'],
+        ['Como apagar todos os dados e começar do zero?',
+         'Nas <strong>Configurações do Navegador → Privacidade → Dados de sites</strong>, procure "localhost" (ou o domínio onde o app está) e apague os dados. Ou manualmente pelo DevTools (F12 → Application → Local Storage → Clear).'],
       ],
       dataTitle: 'Sobre os Seus Dados',
       dataItems: [
-        ['🔒', 'Privacidade total',       'Os seus dados ficam guardados <strong>apenas neste dispositivo e neste navegador</strong>. Não são enviados para nenhum servidor nem partilhados com ninguém.'],
-        ['⚠️', 'Cuidado com o cache',     'Se limpar o cache ou os dados do navegador, <strong>os dados do app serão apagados permanentemente</strong>. Isso inclui "Limpar dados de navegação", "Limpar histórico" e reinstalar o navegador.'],
-        ['📦', 'Faça backup regularmente','Use o botão <strong>Exportar JSON</strong> (aba Metas) regularmente para guardar uma cópia dos seus dados no dispositivo ou na cloud (Google Drive, iCloud, etc.).'],
-        ['📱', 'Trocar de dispositivo',   'Se trocar de telemóvel ou computador, exporte o backup primeiro e depois importe-o em <strong>Ajuda → Importar Backup</strong> no novo dispositivo.'],
+        ['🔒', 'Privacidade total',       'Os seus dados ficam salvos <strong>apenas neste dispositivo e neste navegador</strong>. Não são enviados para nenhum servidor nem compartilhados com ninguém.'],
+        ['⚠️', 'Cuidado com o cache',     'Se você limpar o cache ou os dados do navegador, <strong>os dados do app serão apagados permanentemente</strong>. Isso inclui "Limpar dados de navegação", "Limpar histórico" e reinstalar o navegador.'],
+        ['📦', 'Faça backup regularmente','Use o botão <strong>Exportar JSON</strong> (aba Metas) regularmente para salvar uma cópia dos seus dados no dispositivo ou na nuvem (Google Drive, iCloud, etc.).'],
+        ['📱', 'Trocar de dispositivo',   'Se trocar de celular ou computador, exporte o backup primeiro e depois importe-o em <strong>Ajuda → Importar Backup</strong> no novo dispositivo.'],
       ],
-      backupTitle:    'Backup & Restauro',
-      backupDesc:     'Exporte os seus dados regularmente para não os perder ao trocar de dispositivo ou limpar o browser.',
+      backupTitle:    'Backup & Restauração',
+      backupDesc:     'Exporte os seus dados regularmente para não os perder ao trocar de dispositivo ou limpar o navegador.',
       exportLabel:    '📦 Exportar Backup (JSON)',
       importLabel:    '📂 Importar Backup (JSON)',
-      importWarning:  '⚠️ Importar substitui todos os dados actuais pelos do ficheiro.',
-      exportHint:     'Cria um ficheiro <code>.json</code> com todos os dados do app.',
-      importHint:     'Restaura todos os dados a partir de um ficheiro de backup exportado por este app.',
+      importWarning:  '⚠️ Importar substitui todos os dados atuais pelos do arquivo.',
+      exportHint:     'Cria um arquivo <code>.json</code> com todos os dados do app.',
+      importHint:     'Restaura todos os dados a partir de um arquivo de backup exportado por este app.',
       authorTitle:    'Sobre o Autor',
     },
     'pt-pt': {
@@ -2101,7 +2100,7 @@ function renderHelp() {
         ['How do I add a video or GIF to an exercise?',
          'In <strong>Workouts → Plans</strong>, when adding or editing an exercise, tap <strong>🎬 Video / GIF</strong>. Paste a video link (YouTube or any site) and, optionally, a GIF URL or upload a GIF from your device (up to 2MB — stored on the device itself, in IndexedDB). The plan list then shows a <strong>▶ Watch form</strong> button and a GIF preview. Offline, GIFs from links show a notice; uploaded GIFs keep working.'],
         ['How do I see the load progression of an exercise?',
-         'In <strong>Workouts → Evolution</strong>, pick an exercise to see a chart of its max load over time, your personal record 🏆 and how much you progressed since the first log. Names like "Bench Press" and "bench  press" are grouped automatically.'],
+         'In <strong>Workouts → Progress</strong>, pick an exercise to see a chart of its max load over time, your personal record 🏆 and how much you progressed since the first log. Names like "Bench Press" and "bench  press" are grouped automatically.'],
         ['How do I export a workout as PDF?',
          'Tap <strong>📄 PDF</strong> on a plan (Workouts → Plans) or on a session (Workouts → History). The PDF lists each exercise\'s name, muscle group, sets, reps, load and video link — and it is generated on your device, even offline.'],
         ['Does the backup include workout sessions?',
@@ -2204,13 +2203,13 @@ function renderHelp() {
 
       <div style="display:flex;flex-direction:column;gap:10px">
         <div style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px">
-          <div style="font-weight:700;font-size:.85rem;margin-bottom:4px">📤 Export</div>
+          <div style="font-weight:700;font-size:.85rem;margin-bottom:4px">${t('helpExport')}</div>
           <p class="text-xs text-dim mb-8" style="line-height:1.6">${c.exportHint}</p>
           <button class="btn btn-gold btn-full" onclick="exportData()">${c.exportLabel}</button>
         </div>
 
         <div style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:14px">
-          <div style="font-weight:700;font-size:.85rem;margin-bottom:4px">📥 Import</div>
+          <div style="font-weight:700;font-size:.85rem;margin-bottom:4px">${t('helpImport')}</div>
           <p class="text-xs text-dim mb-8" style="line-height:1.6">${c.importHint}</p>
           <div style="background:rgba(255,68,68,0.08);border:1px solid rgba(255,68,68,0.25);
                       border-radius:8px;padding:8px 12px;margin-bottom:10px">
@@ -2231,7 +2230,7 @@ function renderHelp() {
         <div>
           <div style="font-weight:800;font-size:1rem;color:var(--text)">Marcelo Vieira</div>
           <div style="font-size:.78rem;color:var(--green);font-weight:600;margin:2px 0">
-            DiGIMA — Soluções Digitais Inteligentes
+            ${t('brandTagline')}
           </div>
           <div class="text-xs text-dim" style="margin-top:4px">
             marcelojuniorandradevieira@gmail.com
@@ -2242,14 +2241,12 @@ function renderHelp() {
       <div style="display:flex;justify-content:space-between;align-items:center">
         <div>
           <div class="text-xs text-dim">Treino &amp; Dieta PWA</div>
-          <div class="text-xs text-dim">Versão 2.0 · 2026</div>
+          <div class="text-xs text-dim">${t('version')} ${APP_VERSION} · 2026</div>
         </div>
         <span class="badge badge-green">100% Offline</span>
       </div>
       <p class="text-xs text-dim mt-8" style="line-height:1.7">
-        App desenvolvido para acompanhamento pessoal de treino e dieta,
-        funciona completamente offline, sem registo, sem servidor,
-        sem custos — os seus dados são exclusivamente seus.
+        ${t('authorDesc')}
       </p>
     </div>
 
@@ -2327,6 +2324,21 @@ function buildTabBar() {
 
 function buildFooter() {
   document.getElementById('footer-text').textContent = t('footer');
+  applyStaticI18n();
+}
+
+// Textos que vivem no index.html (fora dos painéis renderizados)
+function applyStaticI18n() {
+  const lang = window.APP_LANG || 'pt-br';
+  document.documentElement.lang = ({ 'pt-br':'pt-BR', 'pt-pt':'pt-PT', en:'en' })[lang] || 'pt-BR';
+  const set = (id, prop, key) => { const el = document.getElementById(id); if (el) el[prop] = t(key); };
+  set('brand-tagline',        'textContent', 'brandTagline');
+  set('install-banner-title', 'textContent', 'installBannerTitle');
+  set('install-banner-msg',   'textContent', 'installBannerMsg');
+  set('install-banner-btn',   'textContent', 'installBtn');
+  set('lang-select',          'title',       'langTitle');
+  set('currency-select',      'title',       'currencyTitle');
+  document.getElementById('tab-bar')?.setAttribute('aria-label', t('mainNav'));
 }
 
 // ──────────────────────────────────────────────
